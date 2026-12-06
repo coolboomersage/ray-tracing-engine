@@ -6,111 +6,107 @@ Cross-vendor GPU render pipeline (NVIDIA + AMD), preserving the existing Monte C
 
 ## Phase 0 — Setup & API Decision
 
-- [/] Choose the cross-vendor compute API (Vulkan compute/SPIR-V, SYCL/oneAPI, or HIP) and confirm it has working toolchains for both a target NVIDIA GPU and a target AMD GPU.
-
-    Vulkan will be used due to its compatability and simplicity
-
-    
-- [ ] Set up a CMake build that compiles both the original CPU path (`camera.h`, `main.cpp`, unchanged) as a reference target, and a new GPU target, so CPU vs. GPU output can always be diffed.
-- [ ] Stand up a minimal "hello triangle/hello kernel" project on both GPUs to validate the toolchain before touching engine code.
-- [ ] Decide the host/device split: keep scene construction, BVH build, image I/O, and PNG conversion on the host (CPU); move only the per-pixel/per-ray inner loop to the GPU.
+- [/] Choose Vulkan compute/SPIR-V as the cross-vendor compute API.
+- [ ] Confirm working toolchains for both target vendors. Progress: the NVIDIA Vulkan SDK and `glslc` are installed and shaders compile; AMD hardware/toolchain validation remains unavailable.
+- [/] Build CPU-reference and Vulkan GPU targets that can render comparable output. CMake builds both backends; matched ordinary and GR image-parity tests pass on the local NVIDIA GPU, while broad scene parity and AMD remain unverified.
+- [ ] Compile and run a minimal compute kernel on both GPUs. Progress: the render compute shader dispatches successfully on the local NVIDIA GPU; AMD validation remains pending.
+- [/] Decide the host/device split: keep scene construction, BVH build, image I/O, and PNG conversion on the host (CPU); move only the per-pixel/per-ray inner loop to the GPU.
 
 ## Phase 1 — Core Math Types (`vec3.h`, `ray.h`, `interval.h`, `color.h`, `aabb.h`)
 
-- [ ] Port `vec3`/`point3`/`color` to a GPU-compatible struct (plain POD, no inherited STL, mark all member functions with the device-callable qualifier for the chosen API).
-- [ ] Verify `double` precision is supported/performant on the target GPUs; decide whether to keep `double` or drop to `float` for GPU kernels (note: dropping precision will change RK4 geodesic accuracy near the horizon and must be re-validated against the CPU reference).
-- [ ] Port `ray` (origin, direction, time) to a device struct; drop any host-only convenience constructors that rely on `shared_ptr` or STL containers.
-- [ ] Port `interval` and `aabb` (axis-aligned bounding box) to device structs used by BVH traversal.
-- [ ] Port `color.h`'s `write_color`/gamma-correction helper to a host-side function only, since final image write stays on the CPU.
+- [/] Define standard-layout, trivially-copyable GPU records matching std430 `dvec4` layouts; CPU `vec3`/`point3`/`color` are converted into those records rather than copied as `dvec3`. Compile-time layout checks pass; type-by-type numerical equivalence remains unverified.
+- [ ] Keep `double` for CPU-reference and geodesic fidelity. The local NVIDIA GeForce RTX 5080 reports `shaderFloat64=true`; AMD support/performance and GPU-vs-CPU numerical fidelity remain unverified.
+- [/] Define `ray` (origin, direction, time) as a standard-layout, trivially-copyable GPU buffer mirror without STL members; the matching shader ray layout compiles.
+- [/] Define `interval` and `aabb` as standard-layout, trivially-copyable GPU buffer mirrors with compile-time layout checks; primitive AABBs are computed on the host for shader use.
+- [/] Keep `color.h`'s `write_color`/gamma-correction helper host-side, since final image write stays on the CPU.
 
 ## Phase 2 — Random Number Generation (`rtweekend.h`)
 
-- [ ] Replace the CPU `random_double()` (host RNG, e.g., `<random>`/`rand`) with a GPU-appropriate counter-based PRNG (e.g., PCG32 or Xorshift) that runs entirely on-device.
-- [ ] Seed each thread deterministically from `(pixel_x, pixel_y, sample_index)` so stratified sampling and results are reproducible across runs and comparable to the CPU baseline.
-- [ ] Audit every call site that currently uses `random_double()` on the CPU (camera sampling, defocus disk sampling, material scattering, `constant_medium.h` free-path sampling, `pdf.h` importance sampling) and re-point each to the new device RNG.
+- [x] Run the counter-based PCG hash RNG entirely on-device and match its host PCG sequence. Fixed-seed constant-medium hit parity and matched render tests exercise the shared seed/pixel/sample stream construction on NVIDIA.
+- [/] Derive each sample's RNG stream from `(base_seed, pixel_x, pixel_y, sample_index)`. The default base seed comes from the system clock; calling `seed_random()` with a fixed seed makes streams repeatable. GLSL push constants accept both halves of the host seed.
+- [x] Re-point GPU camera and path-tracing sampling calls to the device RNG; the CPU reference uses its matching host RNG.
 
 ## Phase 3 — Scene Representation (`hittable.h`, `hittable_list.h`)
 
-- [ ] Replace the `hittable` virtual base class / `shared_ptr<hittable>` polymorphism with a GPU-friendly representation: either (a) a tagged union/enum-dispatched struct per primitive type, or (b) separate flat arrays per primitive type (SoA) with a type index.
-- [ ] Flatten `hittable_list` into a single contiguous device buffer of primitive records (no linked structures, no pointer chasing).
-- [ ] Port `hit_record` to a plain device struct; replace the `shared_ptr<material> mat` field with a material index into a flat material array (see Phase 5).
-- [ ] Decide how per-primitive PDF sampling (`pdf_value`/`random` used for light sampling) is exposed on GPU without virtual calls — likely a switch on primitive type inside a device function.
+- [/] Replace GPU-side `hittable` polymorphism with a tagged primitive record; the CPU object hierarchy remains unchanged as the reference and scene input.
+- [/] Flatten `hittable_list` into contiguous host-side primitive, material, texture, and light-index arrays. Serialization and representative render tests pass; unsupported wrapper/scene types and broad scene coverage remain.
+- [x] Port `hit_record` to a plain std430-compatible shader record with material index and front-face flag; GPU hit results are compared against CPU hits in the BVH parity test.
+- [x] Expose per-primitive PDF sampling without virtual calls. The shader dispatches sphere and planar-light PDF evaluation and generation by primitive tag.
 
 ## Phase 4 — Geometry Primitives (`sphere.h`, `quad.h`, `tri.h`, `disk.h`)
 
-- [ ] Port each primitive's `hit()` intersection routine to a standalone device function (no class virtual dispatch), one function per primitive type, callable from the flattened traversal in Phase 3.
-- [ ] Port each primitive's bounding-box computation to a device (or host, if computed once at build time and just uploaded) function.
-- [ ] Check `sphere.h` for the moving-sphere/motion-blur case (uses ray `time()`), and confirm the GPU intersection routine still interpolates center position by ray time.
-- [ ] Port `quad.h`/`tri.h` UV-mapping logic for textured quads/triangles into the device intersection function so material lookups still work after the port.
+- [x] Port sphere, quad, triangle, and disk intersections to tag-dispatched shader functions; fixed-ray tests compare hit indices, orientation, normals, and `t` against CPU for all four shapes.
+- [x] Compute primitive bounds on the host and include them in the uploaded-record layout; tested GPU BVH traversal consumes those bounds.
+- [x] Preserve moving-sphere center interpolation using ray time in the shader intersection function; a time-offset fixed ray matches the CPU result.
+- [/] Port sphere and planar primitive UV computation into shader hit records for downstream texture evaluation. Image-texture smoke coverage exercises UVs, but direct CPU/GPU UV-value assertions are not exposed yet.
 
 ## Phase 5 — Materials & Shading (`material.h`)
 
-- [ ] Replace the `material` virtual base class (`scatter()`, `emitted()`, `scattering_pdf()`) with a tagged-union/enum-dispatched material struct usable in a device function (no vtables on GPU).
-- [ ] Port each concrete material's `scatter()` logic (lambertian, metal, dielectric, isotropic, diffuse light, etc., whichever the repo defines) into per-type device functions selected by the material tag.
-- [ ] Port `emitted()` for emissive materials to a device function.
-- [ ] Port `scattering_pdf()` for each material to a device function, since it feeds directly into the importance-sampling math in Phase 7.
-- [ ] Replace `scatter_record`'s `shared_ptr<pdf>` field (used to select cosine vs. sphere vs. other scatter PDFs) with a tagged enum + device switch, mirroring the material change.
+- [/] Add a tagged GPU material record and shader dispatch for lambertian, metal, dielectric, diffuse-light, and isotropic materials; CPU virtual classes remain intact. Representative rendering and medium tests pass, but there is no per-material exhaustive parity suite.
+- [/] Port defined material scattering behavior into shader functions. Solid, checker, noise, and image albedos use GPU texture records; direct CPU/GPU parity for every material remains unverified.
+- [/] Port diffuse-light emission into the shader material dispatch; render tests exercise emissive lights, but there is no direct emission-value parity assertion.
+- [/] Port lambertian and isotropic scattering PDFs into shader functions; cosine/light mixture PDF and constant-medium rendering are tested, while direct isotropic PDF parity remains unverified.
+- [x] Replace the GPU scatter record's PDF pointer with cosine/sphere PDF tags and device dispatch. Hittable-light and mixture PDF dispatch is implemented in Phase 7.
 
 ## Phase 6 — Textures (`texture.h`, `perlin.h`, `rtw_stb_image.h`)
 
-- [ ] Replace `texture` virtual base / `shared_ptr<texture>` with a tagged-union texture struct (solid color, checker, noise, image).
-- [ ] Port Perlin noise (`perlin.h`) generation tables to device-readable buffers; port the noise-evaluation function to run on-device without STL/host-only RNG calls.
-- [ ] Port image textures: load images on the host with `rtw_stb_image.h` (unchanged), then upload the pixel data to a GPU texture/buffer and rewrite the sampling function as a device texture fetch instead of host array indexing.
-- [ ] Confirm UV coordinates computed in Phase 4's intersection routines are correctly passed through to the new device texture-sampling functions.
+- [x] Replace the GPU path's `shared_ptr<texture>` use with tagged texture records for solid, checker, noise, and image textures; retain the CPU virtual texture hierarchy as the reference.
+- [x] Upload Perlin gradients and permutation tables and evaluate Perlin noise/turbulence in the shader without host-only RNG calls.
+- [x] Load images on the host with `rtw_stb_image.h`, pack RGB pixels into a GPU-readable buffer, and sample that buffer in the shader using the CPU path's clamping and V-flip behavior.
+- [x] Pass Phase 4 sphere and planar UVs to the GPU image texture sampler; the Vulkan smoke scene exercises image and noise materials.
 
 ## Phase 7 — Importance Sampling / PDFs (`pdf.h`, `onb.h`)
 
-- [ ] Port `onb` (orthonormal basis) construction/transform to a device struct/function.
-- [ ] Port each concrete PDF (`cosine_pdf`, `hittable_pdf`, `mixture_pdf`, etc.) from virtual-class polymorphism to tagged-union device functions for `value()` and `generate()`.
-- [ ] Port the light-sampling path (`hittable_pdf` sampling the light list, currently `make_shared<hittable_pdf>(lights, rec.p)` per bounce) to use the flattened light list from Phase 3 instead of shared-pointer construction per call.
-- [ ] Confirm the mixture PDF weighting (BSDF pdf + light pdf) produces numerically equivalent results to the CPU version on a simple test scene before moving on.
+- [x] Port `onb` (orthonormal basis) construction/transform to a device function matching the CPU basis orientation.
+- [x] Port sphere, cosine, hittable-light, and mixture PDFs to tagged device functions for `value()` and `generate()`, without device-side virtual calls.
+- [x] Use the flattened light-primitive index list for device light-PDF evaluation and generation; correct indices include light records appended after world primitives.
+- [x] Compare GPU mixture, light, and cosine PDF values against the CPU implementation on fixed directions in the GPU parity test. Sphere-light PDF parity is not currently covered.
 
 ## Phase 8 — BVH (`bvh.h`)
 
-- [ ] Keep BVH construction on the host (unchanged, or lightly modified) since it's a one-time cost per scene, not part of the per-pixel hot loop.
-- [ ] Replace the CPU BVH's pointer-based left/right child tree with a flattened array representation (e.g., linear BVH with left/right child indices or a threaded BVH) that a GPU kernel can traverse without pointer chasing.
-- [ ] Implement iterative GPU BVH traversal using an explicit stack (local array or shared memory) — recursion should be avoided in the device traversal kernel.
-- [ ] Upload the flattened BVH node array and primitive-index array to device memory as part of scene setup.
-- [ ] Validate GPU BVH traversal returns the same closest-hit primitive/t-value as the CPU BVH on a fixed set of test rays.
+- [x] Keep CPU BVH construction unchanged; build the GPU acceleration structure on the host from flattened primitive bounds.
+- [x] Build a balanced, flattened BVH node array and leaf primitive-index array without pointer references.
+- [x] Traverse the GPU BVH iteratively with an explicit bounded local stack.
+- [x] Upload BVH nodes and primitive indices with the rest of the scene buffers.
+- [x] Compare GPU closest-hit flags, primitive indices, face orientation, normals, and `t` values against CPU hits on fixed rays.
 
 ## Phase 9 — General Relativity / Black Hole Mode (`geodesic.h`, `blackHole.h`)
 
-- [ ] Port `black_hole` (mass, center, Schwarzschild radius accessor) to a plain device struct.
-- [ ] Port `trace_null_geodesic_schwarzschild()` (the RK4 integrator over the Binet equation `d²u/dφ² = 3Mu² − u`) to a standalone device function, preserving the fixed step size `dphi`, `max_steps`, capture/escape radii, and loop-counting logic exactly as in the CPU version so results are directly comparable.
-- [ ] Port the supporting `plane_basis`/`make_plane_basis`/`plane_to_world` helper functions used by the geodesic integrator to device functions.
-- [ ] Decide kernel structure for GR mode: run the geodesic integration as its own kernel pass (producing a bent ray per GR primary ray) before the standard path-tracing kernels consume it, mirroring the `if (gr_mode && bh && depth == max_depth)` branch in `camera.h`'s `ray_color()`.
-- [ ] Validate the GPU geodesic integrator reproduces the CPU version's capture/escape decision and exit ray direction on a fixed set of test rays aimed at various impact parameters relative to the black hole.
+- [x] Represent black-hole center, mass, Schwarzschild radius, and capture radius in a plain std430-compatible device record.
+- [x] Port the RK4 Binet integrator and preserve the CPU step size, maximum steps, capture/escape thresholds, fallback behavior, and loop counting.
+- [x] Port the plane-basis and plane-to-world helpers as device functions.
+- [x] Run geodesic tracing for GR primary rays inside the render compute pass before iterative shading, matching the CPU camera branch.
+- [x] Compare GPU and CPU capture/escape state, loop count, exit origin, and direction for fixed rays spanning captured and escaping impact parameters.
 
 ## Phase 10 — Camera & Render Loop (`camera.h`)
 
-- [ ] Replace the pthread-based `render()`/`renderThread()`/`ThreadData` row-partitioning scheme with GPU kernel dispatch across the full image (or tiled dispatch if memory-limited).
-- [ ] Port `initialize()` (viewport/basis vector setup) to run once on the host and upload the resulting camera parameters to device memory.
-- [ ] Port `get_ray()` (including stratified `sample_square_stratified()` and defocus-disk sampling) to a device function used by the ray-generation kernel.
-- [ ] Reformulate the recursive `ray_color()` as an iterative loop within the shading kernel (or as a true multi-kernel wavefront pipeline: ray-gen → intersect → shade → next bounce), since GPU stacks are not well suited to deep, data-dependent recursion.
-- [ ] Port the non-GR and GR branches of `ray_color()` (background lookup, emission, BSDF/light mixture sampling, throughput accumulation) to the device shading function(s), reusing the Phase 5–7 device functions.
-- [ ] Replace the CPU pixel buffer (`std::vector<color>`) with a device buffer; only copy the finished buffer back to host memory once rendering completes (or per tile, if streaming progress is desired).
-- [ ] Decide whether/how to keep the existing progress-reporting loop (`time_left()`/`clearScreen()`, from `timeleft.h`); this can remain host-side, polling a completion counter written by the GPU kernel, or be simplified to a single blocking dispatch + timer for the first working version.
+- [x] Replace the CPU row-partitioning scheme on the GPU path with full-image 8×8 workgroup dispatch; the CPU pthread renderer remains intact as reference.
+- [x] Compute camera viewport/basis parameters on the host and upload them; matched CPU/GPU render tests pass on NVIDIA.
+- [x] Port stratified sampling and defocus-disk sampling to device camera-ray generation; matched parity cases exercise defocus.
+- [x] Reformulate recursive `ray_color()` as an iterative shader loop; the render smoke and image-parity tests exercise it.
+- [/] Port non-GR and GR shading branches. Ordinary and GR image comparisons pass within the fixed test tolerance on NVIDIA; material/scene coverage and AMD parity remain incomplete.
+- [/] Use a Vulkan storage buffer for pixels and read it after the blocking dispatch. The buffer is host-visible/coherent rather than device-local with a separate staging copy.
+- [x] Keep CPU progress reporting unchanged; simplify GPU progress to one blocking dispatch and report elapsed render time.
 
 ## Phase 11 — Volumetric Media (`constant_medium.h`)
 
-- [ ] Port the constant-medium `hit()` (which samples a random free-flight distance using the device RNG from Phase 2) to a device function callable from the flattened hittable dispatch in Phase 3.
-- [ ] Confirm the medium's density/phase-function material hookup still works through the Phase 5 tagged-union material dispatch.
+- [x] Port constant-medium free-flight sampling using the device RNG into flattened hittable dispatch.
+- [x] Verify medium density validation and isotropic phase-function material hookup with CPU/GPU fixed-seed hit parity and constructor tests.
 
 ## Phase 12 — Output & Host-Side I/O (`ppmtopng.h`, `main.cpp`)
 
-- [ ] Keep `ppmtopng.h`'s PPM→PNG conversion (which shells out via `system()`) entirely on the host, run only after the device pixel buffer is copied back.
-- [ ] Update `main.cpp` scene setup to build the flattened/tagged-union scene representations (primitives, materials, textures, lights, BVH) instead of the current `shared_ptr`-based object graph, and to upload them to device memory before invoking the GPU render path.
-- [ ] Add a runtime or build-time switch to choose CPU (existing pthread path, untouched) vs. GPU (new path) rendering, so the CPU implementation remains available as the numerical reference.
+- [x] Keep PPM→PNG conversion on the host after the blocking Vulkan dispatch has completed and the mapped pixel buffer is available.
+- [x] Build the scene through the existing host-side `shared_ptr` API, flatten it into tagged GPU arrays in `gpu_scene_builder`, and upload those arrays before dispatch; scene construction does not live directly in `main.cpp`.
+- [x] Add `--Hardware CPU|GPU|COMPARE` runtime selection; CPU remains available, and COMPARE renders GPU then CPU while leaving metric selection/output comparison intentionally separate.
 
 ## Phase 13 — Validation & Correctness
 
-- [ ] Build a small fixed test-scene set (one ordinary Monte Carlo scene, one GR/black-hole scene) rendered at matched resolution, sample count, and RNG seeding strategy on CPU, NVIDIA GPU, and AMD GPU.
-- [ ] Compare GPU output against the CPU reference image with MSE/PSNR/SSIM; confirm differences stay within the expected Monte Carlo noise floor.
-- [ ] Add a dedicated unit test (or standalone driver) comparing the CPU and GPU geodesic integrators ray-by-ray on a batch of fixed input directions, independent of the full render pipeline.
-- [ ] Confirm NVIDIA and AMD outputs agree with each other as closely as they each agree with the CPU reference (rules out a vendor-specific bug rather than an expected CPU/GPU numerical difference).
+- [/] Render matched ordinary and GR fixed scenes at 16×16, 16 samples/pixel, fixed seed on CPU and the local NVIDIA GPU. AMD hardware is unavailable.
+- [/] Automated PPM image test calculates MSE, PSNR, and global SSIM with fixed tolerances; both scenes pass locally. This is a bounded regression tolerance, not a statistical estimate of the Monte Carlo noise distribution.
+- [x] Add a dedicated GPU test comparing the CPU and GPU geodesic integrators on fixed rays, independent of the full render pipeline; see `gpu_geodesic_parity`.
 
 ## Phase 14 — Performance Tuning (after correctness is established)
 
-- [ ] Profile kernel occupancy, memory coalescing, and divergence (particularly BVH traversal and the material tagged-union switch, which are the most divergence-prone parts of the port).
-- [ ] Measure and record render time and rays/second on CPU (varying thread count), NVIDIA GPU, and AMD GPU for the test scenes, and compute the speedup ratio vs. the CPU baseline.
-- [ ] Tune tile/workgroup size, shared-memory usage in BVH traversal, and kernel fusion (e.g., combining ray-gen and first intersection) once correctness is locked in.
+- [ ] Profile kernel occupancy, memory coalescing, and divergence (particularly BVH traversal and material dispatch); no GPU profiler results have been collected.
+- [ ] Measure and record render time and rays/second on CPU (varying thread count), NVIDIA GPU, and AMD GPU for the test scenes, and compute speedup ratios; AMD measurements remain blocked.
+- [ ] Tune workgroup size, BVH traversal, and kernel fusion only after broader scene and cross-vendor correctness is established.

@@ -1,0 +1,615 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "gpu_scene.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer PrimitiveBuffer {
+    GpuPrimitive primitives[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer MaterialBuffer {
+    GpuMaterial materials[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer LightBuffer {
+    uint light_indices[];
+};
+
+layout(set = 0, binding = 3, std430) buffer PixelBuffer {
+    dvec4 pixels[];
+};
+
+layout(push_constant) uniform DispatchParameters {
+    uvec2 tile_origin;
+    uvec2 tile_extent;
+    uint sample_start;
+    uint sample_count;
+} dispatch_parameters;
+
+layout(set = 0, binding = 4, std430) readonly buffer CameraBuffer {
+    GpuCamera camera;
+};
+
+layout(set = 0, binding = 5, std430) readonly buffer TextureBuffer {
+    GpuTexture textures[];
+};
+
+layout(set = 0, binding = 6, std430) readonly buffer NoiseGradientBuffer {
+    dvec4 noise_gradients[];
+};
+
+layout(set = 0, binding = 7, std430) readonly buffer NoisePermutationBuffer {
+    uint noise_permutations[];
+};
+
+layout(set = 0, binding = 8, std430) readonly buffer ImagePixelBuffer {
+    uint image_pixels[];
+};
+
+layout(set = 0, binding = 9, std430) readonly buffer BvhNodeBuffer {
+    GpuBvhNode bvh_nodes[];
+};
+
+layout(set = 0, binding = 10, std430) readonly buffer BvhPrimitiveIndexBuffer {
+    uint bvh_primitive_indices[];
+};
+
+layout(set = 0, binding = 11, std430) readonly buffer GeodesicTestRayBuffer {
+    GpuRay geodesic_test_rays[];
+};
+
+layout(set = 0, binding = 12, std430) readonly buffer MediumBoundaryBuffer {
+    GpuPrimitive medium_boundary_primitives[];
+};
+
+#include "gpu_textures.glsl"
+
+dvec3 gpu_background(GpuCamera cam) {
+    return cam.background.xyz;
+}
+
+bool gpu_medium_boundary_hit(GpuPrimitive medium, GpuRay ray,
+                             double t_min, double t_max,
+                             out GpuHitRecord closest) {
+    uint first_index = medium.metadata[3];
+    uint boundary_count = medium.metadata[4];
+    uint available_count = uint(medium_boundary_primitives.length());
+    if (first_index > available_count ||
+        boundary_count > available_count - first_index)
+        return false;
+
+    bool found = false;
+    for (uint index = 0u; index < boundary_count; ++index) {
+        GpuHitRecord candidate;
+        if (gpu_hit_primitive(medium_boundary_primitives[first_index + index],
+                              ray, t_min, t_max, candidate)) {
+            closest = candidate;
+            t_max = candidate.t_uv.x;
+            found = true;
+        }
+    }
+    return found;
+}
+
+bool gpu_hit_constant_medium(GpuPrimitive medium, GpuRay ray,
+                             double t_min, double t_max,
+                             inout GpuRngState rng,
+                             out GpuHitRecord hit) {
+    GpuHitRecord entry;
+    GpuHitRecord exit;
+    if (!gpu_medium_boundary_hit(medium, ray, -1e300, 1e300, entry) ||
+        !gpu_medium_boundary_hit(medium, ray, entry.t_uv.x + 0.0001,
+                                 1e300, exit))
+        return false;
+
+    double entry_t = max(entry.t_uv.x, t_min);
+    double exit_t = min(exit.t_uv.x, t_max);
+    if (entry_t >= exit_t)
+        return false;
+    entry_t = max(entry_t, 0.0);
+
+    double ray_length = length(ray.direction.xyz);
+    if (ray_length <= 0.0)
+        return false;
+    double distance_inside = (exit_t - entry_t) * ray_length;
+    double hit_distance = medium.bounds_min.w * gpu_log(gpu_random_double(rng));
+    if (hit_distance > distance_inside)
+        return false;
+
+    hit.point = dvec4(ray.origin.xyz + (entry_t + hit_distance / ray_length) *
+                      ray.direction.xyz, 0.0);
+    hit.normal = dvec4(1.0, 0.0, 0.0, 0.0);
+    hit.t_uv = dvec4(entry_t + hit_distance / ray_length, 0.0, 0.0, 0.0);
+    hit.metadata[0] = 1u;
+    hit.metadata[1] = medium.metadata[1];
+    hit.metadata[2] = medium.metadata[2];
+    return true;
+}
+
+bool gpu_scene_hit(GpuRay ray, GpuCamera cam, inout GpuRngState rng,
+                   double max_t, out GpuHitRecord closest) {
+    if (cam.metadata[8] == 0u || bvh_nodes.length() == 0)
+        return false;
+
+    uint stack[64];
+    uint stack_size = 1u;
+    stack[0] = 0u;
+    bool found = false;
+    closest.t_uv.x = max_t;
+    while (stack_size > 0u) {
+        uint node_index = stack[--stack_size];
+        if (node_index >= bvh_nodes.length())
+            continue;
+        GpuBvhNode node = bvh_nodes[node_index];
+        if (!gpu_hit_bounds(node, ray, 0.001, closest.t_uv.x))
+            continue;
+        uint primitive_count = node.metadata[3];
+        if (primitive_count != 0u) {
+            for (uint i = 0u; i < primitive_count; ++i) {
+                uint index = bvh_primitive_indices[node.metadata[2] + i];
+                if (index >= cam.metadata[8])
+                    continue;
+                GpuPrimitive primitive = primitives[index];
+                GpuHitRecord candidate;
+                bool hit = primitive.metadata[0] == GPU_PRIMITIVE_CONSTANT_MEDIUM
+                         ? gpu_hit_constant_medium(
+                               primitive, ray, 0.001, closest.t_uv.x, rng, candidate)
+                         : gpu_hit_primitive(
+                               primitive, ray, 0.001, closest.t_uv.x, candidate);
+                if (hit) {
+                    closest = candidate;
+                    found = true;
+                }
+            }
+        } else {
+            stack[stack_size++] = node.metadata[1];
+            stack[stack_size++] = node.metadata[0];
+        }
+    }
+    return found;
+}
+
+GpuRay gpu_trace_geodesic(GpuRay incoming, GpuCamera cam,
+                          inout GpuRngState rng, out bool captured,
+                          out uint loops, out bool has_scene_hit,
+                          out GpuHitRecord first_hit) {
+    const double dphi = 0.001;
+    const double far_radius = 100.0;
+    const double scene_check_radius = far_radius;
+    const int scene_check_stride = 1;
+    dvec3 center = cam.black_hole.center.xyz;
+    double mass = cam.black_hole.parameters.x;
+    double schwarzschild_radius = cam.black_hole.parameters.y;
+    double initial_radius = length(incoming.origin.xyz - center);
+    dvec3 direction;
+    gpu_safe_unit(incoming.direction.xyz, direction);
+    GpuPlaneBasis basis = gpu_make_plane_basis(
+        incoming.origin.xyz, incoming.direction.xyz, center);
+    dvec3 radial_unit = basis.e_r0;
+    dvec3 azimuthal_unit = basis.e_phi0;
+
+    double radial_velocity = dot(direction, radial_unit);
+    double azimuthal_velocity = dot(direction, azimuthal_unit);
+    double phi = 0.0;
+    double inverse_radius = 1.0 / initial_radius;
+    double derivative = abs(azimuthal_velocity) > 1e-8
+                      ? -inverse_radius * radial_velocity / azimuthal_velocity
+                      : -inverse_radius * radial_velocity;
+    captured = false;
+    has_scene_hit = false;
+    loops = 0u;
+    dvec3 last_scene_check_position = incoming.origin.xyz;
+    int scene_check_steps = 0;
+
+    for (int step = 0; step < 20000; ++step) {
+        double radius = inverse_radius > 1e-30
+                      ? 1.0 / inverse_radius : far_radius;
+        if (radius <= schwarzschild_radius * (1.0 - 1e-6)) {
+            captured = true;
+            return incoming;
+        }
+        loops = uint(floor(abs(phi) / (2.0 * GPU_PI)));
+        if (loops >= 5u) {
+            captured = true;
+            return incoming;
+        }
+        if (radius >= far_radius) {
+            dvec3 position;
+            dvec3 radial;
+            dvec3 azimuthal;
+            gpu_plane_to_world(center, radial_unit, azimuthal_unit, radius, phi,
+                               position, radial, azimuthal);
+            dvec3 tangent;
+            gpu_safe_unit(-(radius * radius) * derivative * radial +
+                          radius * azimuthal, tangent);
+            return GpuRay(dvec4(position, 0.0), dvec4(tangent, 0.0),
+                          incoming.time);
+        }
+
+        dvec3 previous_position;
+        dvec3 previous_radial;
+        dvec3 previous_azimuthal;
+        gpu_plane_to_world(center, radial_unit, azimuthal_unit, radius, phi,
+                           previous_position, previous_radial,
+                           previous_azimuthal);
+
+        double k1_u = derivative;
+        double k1_v = 3.0 * mass * inverse_radius * inverse_radius - inverse_radius;
+        double k2_u = derivative + 0.0005 * k1_v;
+        double k2_v = 3.0 * mass * (inverse_radius + 0.0005 * k1_u)
+                    * (inverse_radius + 0.0005 * k1_u)
+                    - (inverse_radius + 0.0005 * k1_u);
+        double k3_u = derivative + 0.0005 * k2_v;
+        double k3_v = 3.0 * mass * (inverse_radius + 0.0005 * k2_u)
+                    * (inverse_radius + 0.0005 * k2_u)
+                    - (inverse_radius + 0.0005 * k2_u);
+        double k4_u = derivative + 0.001 * k3_v;
+        double k4_v = 3.0 * mass * (inverse_radius + 0.001 * k3_u)
+                    * (inverse_radius + 0.001 * k3_u)
+                    - (inverse_radius + 0.001 * k3_u);
+        double next_inverse_radius = inverse_radius +
+            (dphi / 6.0) * (k1_u + 2.0 * k2_u + 2.0 * k3_u + k4_u);
+        double next_derivative = derivative +
+            (dphi / 6.0) * (k1_v + 2.0 * k2_v + 2.0 * k3_v + k4_v);
+        double next_phi = phi + dphi;
+        double next_radius = next_inverse_radius > 1e-30
+                           ? min(1.0 / next_inverse_radius, far_radius)
+                           : far_radius;
+
+        dvec3 next_position;
+        dvec3 next_radial;
+        dvec3 next_azimuthal;
+        gpu_plane_to_world(center, radial_unit, azimuthal_unit, next_radius,
+                           next_phi, next_position, next_radial, next_azimuthal);
+        dvec3 segment_direction = next_position - previous_position;
+        bool inside_scene_radius = min(radius, next_radius) <= scene_check_radius;
+        if (inside_scene_radius) {
+            bool entering_scene_radius = radius > scene_check_radius;
+            bool leaving_scene_radius = next_radius > scene_check_radius;
+            if (entering_scene_radius)
+                last_scene_check_position = previous_position;
+            ++scene_check_steps;
+
+            if (entering_scene_radius || leaving_scene_radius ||
+                scene_check_steps >= scene_check_stride) {
+                dvec3 checked_segment =
+                    next_position - last_scene_check_position;
+                if (dot(checked_segment, checked_segment) > 0.0) {
+                    GpuRay segment = GpuRay(
+                        dvec4(last_scene_check_position, 0.0),
+                        dvec4(checked_segment, 0.0), incoming.time);
+                    if (gpu_scene_hit(segment, cam, rng, 1.0, first_hit)) {
+                        dvec3 hit_direction;
+                        gpu_safe_unit(checked_segment, hit_direction);
+                        has_scene_hit = true;
+                        return GpuRay(first_hit.point,
+                                      dvec4(hit_direction, 0.0), incoming.time);
+                    }
+                }
+                last_scene_check_position = next_position;
+                scene_check_steps = 0;
+            }
+        } else {
+            last_scene_check_position = next_position;
+            scene_check_steps = 0;
+        }
+
+        if (next_radius <= schwarzschild_radius * (1.0 - 1e-6)) {
+            captured = true;
+            return incoming;
+        }
+        inverse_radius = next_inverse_radius;
+        derivative = next_derivative;
+        phi = next_phi;
+    }
+
+    double final_radius = inverse_radius > 1e-30
+                        ? min(1.0 / inverse_radius, far_radius)
+                        : far_radius;
+    if (final_radius <= schwarzschild_radius * (1.0 - 1e-6)) {
+        captured = true;
+        return incoming;
+    }
+    dvec3 position;
+    dvec3 radial;
+    dvec3 azimuthal;
+    gpu_plane_to_world(center, radial_unit, azimuthal_unit, final_radius, phi,
+                       position, radial, azimuthal);
+    dvec3 tangent;
+    gpu_safe_unit(-(final_radius * final_radius) * derivative * radial +
+                  final_radius * azimuthal, tangent);
+    return GpuRay(dvec4(position, 0.0), dvec4(tangent, 0.0), incoming.time);
+}
+
+double gpu_primitive_pdf_value(GpuPrimitive primitive, dvec3 origin, dvec3 direction) {
+    GpuRay test_ray = GpuRay(dvec4(origin, 0.0), dvec4(direction, 0.0), 0.0);
+    GpuHitRecord hit;
+    if (!gpu_hit_primitive(primitive, test_ray, 0.001, 1e300, hit))
+        return 0.0;
+
+    uint type = primitive.metadata[0];
+    if (type == GPU_PRIMITIVE_SPHERE) {
+        double distance_squared = dot(primitive.p0.xyz - origin,
+                                      primitive.p0.xyz - origin);
+        double radius = primitive.p2.w;
+        double cosine_max = sqrt(max(0.0, 1.0 - radius * radius / distance_squared));
+        double solid_angle = 2.0 * GPU_PI * (1.0 - cosine_max);
+        return solid_angle > 0.0 ? 1.0 / solid_angle : 0.0;
+    }
+
+    double cross_length = length(cross(primitive.p1.xyz, primitive.p2.xyz));
+    double area = cross_length;
+    if (type == GPU_PRIMITIVE_TRIANGLE)
+        area *= 0.5;
+    else if (type == GPU_PRIMITIVE_DISK)
+        area *= GPU_PI * 0.25;
+    double distance_squared = hit.t_uv.x * hit.t_uv.x * dot(direction, direction);
+    double cosine = abs(dot(direction, hit.normal.xyz) / length(direction));
+    return cosine > 0.0 && area > 0.0 ? distance_squared / (cosine * area) : 0.0;
+}
+
+double gpu_light_pdf_value(GpuCamera cam, dvec3 origin, dvec3 direction) {
+    uint count = cam.metadata[9];
+    if (count == 0u)
+        return 0.0;
+    double sum = 0.0;
+    for (uint index = 0u; index < count; ++index) {
+        uint primitive_index = light_indices[index];
+        if (primitive_index < cam.metadata[15])
+            sum += gpu_primitive_pdf_value(primitives[primitive_index], origin, direction);
+    }
+    return sum / double(count);
+}
+
+dvec3 gpu_random_to_sphere(GpuPrimitive sphere, dvec3 origin, inout GpuRngState rng) {
+    dvec3 direction = sphere.p0.xyz - origin;
+    double distance_squared = dot(direction, direction);
+    double first = gpu_random_double(rng);
+    double second = gpu_random_double(rng);
+    double z = 1.0 + second * (sqrt(1.0 - sphere.p2.w * sphere.p2.w / distance_squared) - 1.0);
+    double phi = 2.0 * GPU_PI * first;
+    dvec3 local = dvec3(gpu_cos(phi) * sqrt(1.0 - z * z),
+                        gpu_sin(phi) * sqrt(1.0 - z * z), z);
+    return gpu_onb_transform(direction, local);
+}
+
+dvec2 gpu_random_in_unit_disk(inout GpuRngState rng) {
+    for (;;) {
+        dvec2 point = dvec2(gpu_random_double(rng), gpu_random_double(rng)) * 2.0 - 1.0;
+        if (dot(point, point) < 1.0)
+            return point;
+    }
+}
+
+dvec3 gpu_primitive_random(GpuPrimitive primitive, dvec3 origin, inout GpuRngState rng) {
+    uint type = primitive.metadata[0];
+    if (type == GPU_PRIMITIVE_SPHERE)
+        return gpu_random_to_sphere(primitive, origin, rng);
+
+    double first = gpu_random_double(rng);
+    double second = gpu_random_double(rng);
+    if (type == GPU_PRIMITIVE_TRIANGLE) {
+        first = sqrt(first);
+        return primitive.p0.xyz + first * (1.0 - second) * primitive.p1.xyz
+             + first * second * primitive.p2.xyz - origin;
+    }
+    if (type == GPU_PRIMITIVE_DISK) {
+        double radius = 0.5 * sqrt(first);
+        double angle = 2.0 * GPU_PI * second;
+        return primitive.p0.xyz
+             + (0.5 + radius * gpu_cos(angle)) * primitive.p1.xyz
+             + (0.5 + radius * gpu_sin(angle)) * primitive.p2.xyz - origin;
+    }
+    return primitive.p0.xyz + first * primitive.p1.xyz
+         + second * primitive.p2.xyz - origin;
+}
+
+dvec3 gpu_light_generate(GpuCamera cam, dvec3 origin, inout GpuRngState rng) {
+    uint count = cam.metadata[9];
+    if (count == 0u)
+        return dvec3(1.0, 0.0, 0.0);
+    uint index = min(uint(gpu_random_double(rng) * double(count)), count - 1u);
+    uint primitive_index = light_indices[index];
+    return primitive_index < cam.metadata[15]
+         ? gpu_primitive_random(primitives[primitive_index], origin, rng)
+         : dvec3(1.0, 0.0, 0.0);
+}
+
+double gpu_pdf_type_value(uint type, dvec3 direction, dvec3 normal,
+                          dvec3 origin, GpuCamera cam) {
+    if (type == GPU_PDF_HITTABLE)
+        return gpu_light_pdf_value(cam, origin, direction);
+    return gpu_pdf_value(type, direction, normal);
+}
+
+dvec3 gpu_pdf_type_generate(uint type, dvec3 normal, dvec3 origin,
+                            GpuCamera cam, inout GpuRngState rng) {
+    if (type == GPU_PDF_HITTABLE)
+        return gpu_light_generate(cam, origin, rng);
+    return gpu_pdf_generate(type, normal, rng);
+}
+
+double gpu_pdf_value(GpuPdf pdf, dvec3 direction, GpuCamera cam) {
+    if (pdf.metadata[0] == GPU_PDF_MIXTURE) {
+        return 0.5 * (
+            gpu_pdf_type_value(pdf.metadata[1], direction, pdf.normal.xyz,
+                               pdf.origin.xyz, cam) +
+            gpu_pdf_type_value(pdf.metadata[2], direction, pdf.normal.xyz,
+                               pdf.origin.xyz, cam));
+    }
+    return gpu_pdf_type_value(pdf.metadata[0], direction, pdf.normal.xyz,
+                              pdf.origin.xyz, cam);
+}
+
+dvec3 gpu_pdf_generate(GpuPdf pdf, GpuCamera cam, inout GpuRngState rng) {
+    uint type = pdf.metadata[0];
+    if (type == GPU_PDF_MIXTURE) {
+        type = gpu_random_double(rng) < 0.5
+             ? pdf.metadata[1] : pdf.metadata[2];
+    }
+    return gpu_pdf_type_generate(type, pdf.normal.xyz, pdf.origin.xyz, cam, rng);
+}
+
+dvec3 gpu_trace_path(GpuRay ray, GpuCamera cam, inout GpuRngState rng) {
+    dvec3 radiance = dvec3(0.0);
+    dvec3 throughput = dvec3(1.0);
+    bool has_first_hit = false;
+    GpuHitRecord first_hit;
+    if (cam.metadata[6] != 0u) {
+        bool captured;
+        uint loops;
+        ray = gpu_trace_geodesic(ray, cam, rng, captured, loops,
+                                 has_first_hit, first_hit);
+        if (captured)
+            return radiance;
+    }
+
+    for (uint depth = 0u; depth < cam.metadata[3]; ++depth) {
+        GpuHitRecord hit;
+        bool found = has_first_hit;
+        if (has_first_hit) {
+            hit = first_hit;
+            has_first_hit = false;
+        } else {
+            found = gpu_scene_hit(ray, cam, rng, 1e300, hit);
+        }
+        if (!found) {
+            radiance += throughput * gpu_background(cam);
+            break;
+        }
+        uint material_index = hit.metadata[1];
+        if (material_index == 0xffffffffu || material_index >= cam.metadata[10])
+            break;
+
+        GpuMaterial material = materials[material_index];
+        radiance += throughput * gpu_emitted(material, hit);
+        GpuScatterRecord scatter;
+        if (!gpu_scatter(material, hit, ray, rng, scatter))
+            break;
+        throughput *= scatter.attenuation.xyz;
+        if (scatter.skip_pdf) {
+            ray = scatter.skip_ray;
+            continue;
+        }
+
+        GpuPdf pdf;
+        pdf.metadata[0] = scatter.pdf_type;
+        pdf.metadata[1] = GPU_PDF_NONE;
+        pdf.metadata[2] = GPU_PDF_NONE;
+        pdf.origin = hit.point;
+        pdf.normal = hit.normal;
+        if (cam.metadata[9] != 0u) {
+            pdf.metadata[0] = GPU_PDF_MIXTURE;
+            pdf.metadata[1] = GPU_PDF_HITTABLE;
+            pdf.metadata[2] = scatter.pdf_type;
+        }
+        dvec3 scattered_direction = gpu_pdf_generate(pdf, cam, rng);
+        double pdf_value = gpu_pdf_value(pdf, scattered_direction, cam);
+        if (pdf_value <= 0.0)
+            break;
+
+        double scattering_pdf = gpu_scattering_pdf(material, hit, scattered_direction);
+        throughput *= scattering_pdf / pdf_value;
+        ray = GpuRay(hit.point, dvec4(scattered_direction, 0.0), ray.time);
+    }
+    return radiance;
+}
+
+GpuRay gpu_camera_ray(GpuCamera cam, uvec2 pixel, uint sample_x, uint sample_y,
+                      inout GpuRngState rng) {
+    double stratum_size = 1.0 / double(cam.metadata[2]);
+    double offset_x = (double(sample_x) + gpu_random_double(rng)) * stratum_size - 0.5;
+    double offset_y = (double(sample_y) + gpu_random_double(rng)) * stratum_size - 0.5;
+    dvec3 pixel_sample = cam.pixel00.xyz
+                       + (double(pixel.x) + offset_x) * cam.pixel_delta_u.xyz
+                       + (double(pixel.y) + offset_y) * cam.pixel_delta_v.xyz;
+    dvec3 origin = cam.center.xyz;
+    if (cam.metadata[7] != 0u) {
+        dvec2 disk = gpu_random_in_unit_disk(rng);
+        origin += disk.x * cam.defocus_u.xyz + disk.y * cam.defocus_v.xyz;
+    }
+    return GpuRay(dvec4(origin, 0.0), dvec4(pixel_sample - origin, 0.0),
+                  gpu_random_double(rng));
+}
+
+void main() {
+    uvec2 local_pixel = gl_GlobalInvocationID.xy;
+    if (local_pixel.x >= dispatch_parameters.tile_extent.x ||
+        local_pixel.y >= dispatch_parameters.tile_extent.y)
+        return;
+
+    uvec2 pixel = dispatch_parameters.tile_origin + local_pixel;
+    if (pixel.x >= camera.metadata[0] || pixel.y >= camera.metadata[1])
+        return;
+
+    if (camera.metadata[15] == GPU_GEODESIC_TEST_MODE) {
+        GpuRngState rng = gpu_make_rng(camera.metadata[4], camera.metadata[5],
+                                       pixel.x, 0u, 0u);
+        bool captured;
+        bool has_scene_hit;
+        uint loops;
+        GpuHitRecord first_hit;
+        GpuRay result = gpu_trace_geodesic(
+            geodesic_test_rays[pixel.x], camera, rng, captured, loops,
+            has_scene_hit, first_hit);
+        uint output_index = pixel.x * 3u;
+        pixels[output_index] = dvec4(captured ? 1.0 : 0.0, double(loops), 0.0, 0.0);
+        pixels[output_index + 1u] = result.origin;
+        pixels[output_index + 2u] = result.direction;
+        return;
+    }
+
+    if (camera.metadata[15] == GPU_BVH_TEST_MODE) {
+        GpuHitRecord hit;
+        GpuRngState rng = gpu_make_rng(camera.metadata[4], camera.metadata[5],
+                                       pixel.x, 0u, 0u);
+        bool found = gpu_scene_hit(
+            geodesic_test_rays[pixel.x], camera, rng, 1e300, hit);
+        uint output_index = pixel.x * 2u;
+        pixels[output_index] = dvec4(
+            found ? hit.t_uv.x : -1.0,
+            found ? double(hit.metadata[2]) : -1.0,
+            found ? double(hit.metadata[0]) : 0.0,
+            found ? 1.0 : 0.0);
+        pixels[output_index + 1u] = found ? hit.normal : dvec4(0.0);
+        return;
+    }
+
+    if (camera.metadata[7] == GPU_PDF_TEST_MODE) {
+        GpuRay pdf_ray = geodesic_test_rays[pixel.x];
+        GpuPdf mixture;
+        mixture.metadata[0] = GPU_PDF_MIXTURE;
+        mixture.metadata[1] = GPU_PDF_HITTABLE;
+        mixture.metadata[2] = GPU_PDF_COSINE;
+        mixture.origin = pdf_ray.origin;
+        mixture.normal = camera.center;
+        double mixture_value = gpu_pdf_value(mixture, pdf_ray.direction.xyz, camera);
+        double light_value = gpu_light_pdf_value(
+            camera, pdf_ray.origin.xyz, pdf_ray.direction.xyz);
+        double bsdf_value = gpu_pdf_value(
+            GPU_PDF_COSINE, pdf_ray.direction.xyz, camera.center.xyz);
+        pixels[pixel.x] = dvec4(mixture_value, light_value, bsdf_value, 0.0);
+        return;
+    }
+
+    uint sqrt_samples = camera.metadata[2];
+    dvec3 sum = dvec3(0.0);
+    for (uint sample_index = dispatch_parameters.sample_start;
+         sample_index < dispatch_parameters.sample_start +
+                       dispatch_parameters.sample_count;
+         ++sample_index) {
+        uint sample_x = sample_index % sqrt_samples;
+        uint sample_y = sample_index / sqrt_samples;
+        GpuRngState rng = gpu_make_rng(camera.metadata[4], camera.metadata[5],
+                                       pixel.x, pixel.y, sample_index);
+        GpuRay ray = gpu_camera_ray(camera, pixel, sample_x, sample_y, rng);
+        sum += gpu_trace_path(ray, camera, rng);
+    }
+    uint local_index = local_pixel.y * dispatch_parameters.tile_extent.x +
+                       local_pixel.x;
+    double total_samples = double(sqrt_samples * sqrt_samples);
+    pixels[local_index] += dvec4(sum / total_samples, 0.0);
+}

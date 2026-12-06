@@ -1,0 +1,81 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "gpu_scene.glsl"
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer PrimitiveBuffer {
+    GpuPrimitive primitives[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer MaterialBuffer {
+    GpuMaterial materials[];
+};
+
+layout(set = 0, binding = 2, std430) writeonly buffer ResultBuffer {
+    vec4 result[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer TextureBuffer {
+    GpuTexture textures[];
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer NoiseGradientBuffer {
+    dvec4 noise_gradients[];
+};
+
+layout(set = 0, binding = 5, std430) readonly buffer NoisePermutationBuffer {
+    uint noise_permutations[];
+};
+
+layout(set = 0, binding = 6, std430) readonly buffer ImagePixelBuffer {
+    uint image_pixels[];
+};
+
+#include "gpu_textures.glsl"
+
+layout(push_constant) uniform Parameters {
+    uint primitive_count;
+    uint material_count;
+    uint seed_low;
+    uint seed_high;
+} parameters;
+
+void main() {
+    GpuRay ray = GpuRay(dvec4(0.0, 0.0, -3.0, 0.0),
+                        dvec4(0.0, 0.0, 1.0, 0.0), 0.0);
+    GpuRngState rng = gpu_make_rng(parameters.seed_low, parameters.seed_high,
+                                   gl_GlobalInvocationID.x, 0u, 0u);
+    GpuHitRecord closest;
+    closest.t_uv.x = 1.0 / 0.0;
+    bool found = false;
+
+    for (uint index = 0u; index < parameters.primitive_count; ++index) {
+        if (!gpu_hit_bounds(primitives[index], ray, 0.001, closest.t_uv.x))
+            continue;
+        GpuHitRecord candidate;
+        if (gpu_hit_primitive(primitives[index], ray, 0.001, closest.t_uv.x, candidate)) {
+            closest = candidate;
+            found = true;
+        }
+    }
+
+    dvec3 color = dvec3(0.0);
+    if (found && closest.metadata[1] < parameters.material_count) {
+        GpuMaterial material = materials[closest.metadata[1]];
+        color = gpu_emitted(material, closest);
+        GpuScatterRecord scatter;
+        if (gpu_scatter(material, closest, ray, rng, scatter)) {
+            color += scatter.attenuation.xyz *
+                     gpu_scattering_pdf(material, closest, scatter.skip_ray.direction.xyz);
+            color += dvec3(gpu_pdf_value(scatter.pdf_type,
+                                         scatter.skip_ray.direction.xyz,
+                                         closest.normal.xyz));
+            color += gpu_pdf_generate(scatter.pdf_type, closest.normal.xyz, rng);
+        }
+    }
+
+    result[gl_GlobalInvocationID.x] = vec4(vec3(color), 1.0);
+}

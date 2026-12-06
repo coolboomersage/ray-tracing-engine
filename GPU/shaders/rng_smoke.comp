@@ -1,0 +1,83 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct GpuVec3 {
+    dvec3 value;
+};
+
+struct GpuRay {
+    GpuVec3 origin;
+    GpuVec3 direction;
+    double time;
+};
+
+struct GpuInterval {
+    double min;
+    double max;
+};
+
+struct GpuAabb {
+    GpuInterval x;
+    GpuInterval y;
+    GpuInterval z;
+};
+
+struct GpuColor {
+    GpuVec3 value;
+};
+
+struct GpuRngState {
+    uint key;
+    uint counter;
+};
+
+layout(set = 0, binding = 0, std430) buffer PixelOutput {
+    vec4 pixels[];
+};
+
+layout(push_constant) uniform Parameters {
+    uint width;
+    uint height;
+    uint seed_low;
+    uint seed_high;
+    uint sample_index;
+} parameters;
+
+uint pcg_hash(uint input_value) {
+    uint state = input_value * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+GpuRngState make_sample_rng(uint seed_low, uint seed_high,
+                            uint pixel_x, uint pixel_y, uint sample_index) {
+    uint key = pcg_hash(seed_low ^ pcg_hash(seed_high));
+    key = pcg_hash(key ^ pcg_hash(pixel_x + 0x9e3779b9u));
+    key = pcg_hash(key ^ pcg_hash(pixel_y + 0x85ebca6bu));
+    key = pcg_hash(key ^ pcg_hash(sample_index + 0xc2b2ae35u));
+    return GpuRngState(key, 0u);
+}
+
+double random_double(inout GpuRngState state) {
+    uint value = pcg_hash(state.key + state.counter * 0x9e3779b9u);
+    state.counter += 1u;
+    return double(value) * (1.0 / 4294967296.0);
+}
+
+void main() {
+    uvec2 pixel = gl_GlobalInvocationID.xy;
+    if (pixel.x >= parameters.width || pixel.y >= parameters.height) {
+        return;
+    }
+
+    GpuRngState rng = make_sample_rng(
+        parameters.seed_low, parameters.seed_high,
+        pixel.x, pixel.y, parameters.sample_index);
+    pixels[pixel.y * parameters.width + pixel.x] = vec4(
+        float(random_double(rng)),
+        float(random_double(rng)),
+        float(random_double(rng)),
+        1.0);
+}
