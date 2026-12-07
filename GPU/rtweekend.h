@@ -67,6 +67,15 @@ inline double random_double(gpu_rng_state& state) {
     return static_cast<double>(next_random_u32(state)) * (1.0 / 4294967296.0);
 }
 
+inline double random_double_for_stream(const gpu_rng_state& state,
+                                      std::uint32_t stream_id) {
+    const std::uint32_t stream_counter =
+        state.counter + stream_id * 0x9e3779b9u;
+    const std::uint32_t value =
+        pcg_hash(state.key ^ pcg_hash(stream_counter));
+    return static_cast<double>(value) * (1.0 / 4294967296.0);
+}
+
 inline double random_double(double min, double max, gpu_rng_state& state) {
     return min + (max - min) * random_double(state);
 }

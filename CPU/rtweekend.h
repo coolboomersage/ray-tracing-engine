@@ -60,6 +60,15 @@ inline double random_double(rng_state& state) {
     return static_cast<double>(next_random_u32(state)) * (1.0 / 4294967296.0);
 }
 
+inline double random_double_for_stream(const rng_state& state,
+                                      std::uint32_t stream_id) {
+    const std::uint32_t stream_counter =
+        state.counter + stream_id * 0x9e3779b9u;
+    const std::uint32_t value =
+        pcg_hash(state.key ^ pcg_hash(stream_counter));
+    return static_cast<double>(value) * (1.0 / 4294967296.0);
+}
+
 inline std::atomic<std::uint64_t>& random_seed_storage() {
     static std::atomic<std::uint64_t> seed{static_cast<std::uint64_t>(
         std::chrono::system_clock::now().time_since_epoch().count())};

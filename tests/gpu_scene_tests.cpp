@@ -94,6 +94,45 @@ namespace {
                static_cast<std::uint32_t>(gpu_material_type::isotropic));
     }
 
+    void test_checker_texture_stabilizes_plane_boundaries() {
+        checker_texture checker(1.0, color(1, 0, 0), color(0, 0, 1));
+        const color on_plane = checker.value(0, 0, point3(0, 0, 0));
+        const color slightly_above = checker.value(0, 0, point3(0, 1e-15, 0));
+        const color slightly_below = checker.value(0, 0, point3(0, -1e-15, 0));
+        const color below_boundary = checker.value(0, 0, point3(0, -1e-9, 0));
+
+        CHECK(close(on_plane.x(), slightly_above.x()));
+        CHECK(close(on_plane.z(), slightly_above.z()));
+        CHECK(close(on_plane.x(), slightly_below.x()));
+        CHECK(close(on_plane.z(), slightly_below.z()));
+        CHECK(close(below_boundary.x(), 0.0));
+        CHECK(close(below_boundary.z(), 1.0));
+    }
+
+    void test_flattening_transformed_object_lists() {
+        hittable_list world;
+        hittable_list lights;
+        auto box_material = make_shared<lambertian>(color(0.3, 0.4, 0.5));
+
+        shared_ptr<hittable> transformed_box =
+            box(point3(0, 0, 0), point3(1, 1, 1), box_material);
+        transformed_box = make_shared<rotate_y>(transformed_box, 90);
+        transformed_box = make_shared<translate>(transformed_box, vec3(3, 0, 0));
+        world.add(transformed_box);
+
+        const gpu_scene scene = flatten_gpu_scene(world, lights);
+        CHECK(scene.primitives.size() == 6);
+        CHECK(scene.world_primitive_count == 6);
+        CHECK(scene.materials.size() == 1);
+        for (const gpu_primitive& primitive : scene.primitives) {
+            CHECK(primitive.metadata[0] ==
+                  static_cast<std::uint32_t>(gpu_primitive_type::quad));
+            CHECK(primitive.metadata[1] == 0);
+        }
+        CHECK(close(scene.primitives[0].p0.x, 4.0));
+        CHECK(close(scene.primitives[0].p0.z, 0.0));
+    }
+
     void test_noise_texture_serialization() {
         seed_random(0x1020304050607080ull);
         hittable_list world;
@@ -262,7 +301,7 @@ namespace {
         auto sphere_boundary = make_shared<sphere>(
             point3(0, 0, 0), 1.0, shared_ptr<material>());
         auto sphere_medium = make_shared<constant_medium>(
-            sphere_boundary, 0.5, color(0.2, 0.3, 0.4));
+            sphere_boundary, 0.5, color(0.2, 0.3, 0.4), 3u);
         world.add(make_shared<translate>(sphere_medium, vec3(3, 0, 0)));
 
         auto box_boundary = make_shared<hittable_list>();
@@ -279,7 +318,7 @@ namespace {
         box_boundary->add(make_shared<quad>(
             point3(-1, 1, -1), vec3(2, 0, 0), vec3(0, 0, 2), shared_ptr<material>()));
         world.add(make_shared<constant_medium>(
-            box_boundary, 2.0, make_shared<solid_color>(color(0.5, 0.6, 0.7))));
+            box_boundary, 2.0, make_shared<solid_color>(color(0.5, 0.6, 0.7)), 4u));
 
         const gpu_scene scene = flatten_gpu_scene(world, lights);
         CHECK(scene.primitives.size() == 2);
@@ -289,12 +328,14 @@ namespace {
               static_cast<std::uint32_t>(gpu_primitive_type::constant_medium));
         CHECK(scene.primitives[0].metadata[3] == 0);
         CHECK(scene.primitives[0].metadata[4] == 1);
+        CHECK(scene.primitives[0].metadata[5] == 3);
         CHECK(close(scene.primitives[0].bounds_min.w, -2.0));
         CHECK(close(scene.medium_boundary_primitives[0].p0.x, 3.0));
         CHECK(scene.primitives[1].metadata[0] ==
               static_cast<std::uint32_t>(gpu_primitive_type::constant_medium));
         CHECK(scene.primitives[1].metadata[3] == 1);
         CHECK(scene.primitives[1].metadata[4] == 6);
+        CHECK(scene.primitives[1].metadata[5] == 4);
         CHECK(close(scene.primitives[1].bounds_min.w, -0.5));
 
         const gpu_material& phase =
@@ -323,6 +364,8 @@ namespace {
 
 int main() {
     test_flattening();
+    test_checker_texture_stabilizes_plane_boundaries();
+    test_flattening_transformed_object_lists();
     test_noise_texture_serialization();
     test_image_texture_serialization();
     test_flat_bvh_matches_world_hits();

@@ -14,6 +14,8 @@
 #include "tri.h"
 #include "constant_medium.h"
 #include "blackHole.h"
+#include "scene.h"
+#include "generated_scene_sources.h"
 #ifdef BACKEND_GPU
 #include "vulkan_renderer.h"
 #endif
@@ -24,17 +26,94 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <filesystem>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
 namespace {
+    std::string available_scene_names() {
+        std::string names;
+        for (const scene_definition& scene : registered_scenes()) {
+            if (!names.empty())
+                names += ", ";
+            names += scene.name;
+        }
+        return names;
+    }
+
+    const scene_definition& find_scene(const std::string& name) {
+        const std::filesystem::path scene_path =
+            std::filesystem::path(RAY_TRACING_SCENE_DIRECTORY) / (name + ".cpp");
+        if (!std::filesystem::is_regular_file(scene_path)) {
+            throw std::invalid_argument("scene file not found: " +
+                                        scene_path.string());
+        }
+
+        for (const scene_definition& scene : registered_scenes()) {
+            if (name == scene.name)
+                return scene;
+        }
+
+        throw std::invalid_argument("scene file is not registered in this build: " +
+                                    name + ".cpp");
+    }
+
+    std::string next_string(int& index, int argc, char** argv,
+                            const char* option) {
+        if (index + 1 >= argc ||
+            std::string(argv[index + 1]).rfind("--", 0) == 0) {
+            throw std::invalid_argument(std::string(option) + " requires a value");
+        }
+        return argv[++index];
+    }
+
+    std::string selected_scene_name(int argc, char** argv) {
+        std::string name = default_scene_file_stem;
+        for (int index = 1; index < argc; ++index) {
+            if (std::string(argv[index]) == "--scene")
+                name = normalize_scene_filename(
+                    next_string(index, argc, argv, "--scene"));
+        }
+        return name;
+    }
+
+}
+
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int get_registered_scene_names(
+    char* output, std::size_t output_capacity) {
+#else
+extern "C" int get_registered_scene_names(char* output,
+                                           std::size_t output_capacity) {
+#endif
+    if (output == nullptr || output_capacity == 0)
+        return EXIT_FAILURE;
+
+    std::string names;
+    for (const scene_definition& scene : registered_scenes()) {
+        if (!names.empty())
+            names.push_back('\n');
+        names += scene.name;
+    }
+    if (names.size() + 1 > output_capacity)
+        return EXIT_FAILURE;
+    std::memcpy(output, names.c_str(), names.size() + 1);
+    return EXIT_SUCCESS;
+}
+
+namespace {
     void print_usage(const char* program_name) {
         std::cout << "Usage: " << program_name << " [options]\n"
+                  << "  --scene VALUE (default: " << default_scene_file_stem
+                      << "; available: " << available_scene_names() << ")\n"
+                      << "      Use ALL or a comma-separated list; spaces and underscores are interchangeable.\n"
                   << "  --aspect-ratio VALUE\n"
                   << "  --image-width VALUE (default: 64)\n"
-                  << "  --samples-per-pixel VALUE (default: 4)\n"
+                  << "  --samples-per-pixel VALUE (default: 4) (use a square number)\n"
                   << "  --max-depth VALUE (default: 10)\n"
                   << "  --background R G B\n"
                   << "  --vfov VALUE\n"
@@ -118,6 +197,8 @@ namespace {
             if (option == "--help") {
                 print_usage(argv[0]);
                 std::exit(EXIT_SUCCESS);
+            } else if (option == "--scene") {
+                next_string(index, argc, argv, "--scene");
             } else if (option == "--aspect-ratio") {
                 cam.aspect_ratio = next_double(index, argc, argv, "--aspect-ratio");
             } else if (option == "--image-width") {
@@ -204,29 +285,18 @@ extern "C" int BACKEND_ENTRYPOINT(
 
     std::uint64_t render_seed = seed_random_from_system_clock();
     hittable_list world;
+    hittable_list lights;
     camera cam;
-
-    cam.aspect_ratio      = 1.0;
-    cam.image_width       = 64;
-    cam.samples_per_pixel = 4;
-    cam.max_depth         = 10;
-    cam.background        = color(1,1,1);
-
-    cam.vfov     = 40;
-    cam.lookfrom = point3(5 , 15 , -60);
-    cam.lookat   = point3(0 , 5 , 0);
-    cam.vup      = vec3(0, 1, 0);
-
-    
-    cam.defocus_angle = 0;
-
-    cam.gr_mode = true;
-
-    cam.numThreads = 16;
+    shared_ptr<black_hole> black_hole_ptr;
     int throttle_percent = 100;
 
     try {
+        const std::string scene_name = selected_scene_name(argc, argv);
+        const scene_definition& scene = find_scene(scene_name);
+        scene.setup(cam, world, lights, black_hole_ptr);
         parse_camera_options(argc, argv, cam, render_seed, throttle_percent);
+        if (scene.finalize)
+            scene.finalize(cam, world, black_hole_ptr);
         validate_camera_options(cam);
         seed_random(render_seed);
     } catch (const std::exception& error) {
@@ -236,33 +306,6 @@ extern "C" int BACKEND_ENTRYPOINT(
     }
 
     
-    //materials and textures
-    auto red   = make_shared<lambertian>(color(.65, .05, .05));
-    auto check = make_shared<checker_texture>(100, color(1,0,0), color(0,0,1));
-    auto light = make_shared<diffuse_light>(color(15, 15, 15));
-    auto empty_material = shared_ptr<material>();
-
-    //world ground
-    world.add(make_shared<sphere>(point3(0,-1000,0), 1000, make_shared<lambertian>(check)));
-
-    // black hole
-    auto holePTR = make_shared<black_hole>(point3(0,5,0), 0.5 , 0.5);
-    if (!cam.gr_mode) {
-        world.add(holePTR); // only include BH as a hittable if not bending
-    }
-
-    //light sources
-    world.add(make_shared<quad>(point3(-5 , 20 , -5) , vec3(10 , 0 , 0) , vec3(0 , 0 , 10) , light));
-
-    hittable_list lights;
-    lights.add(make_shared<quad>(point3(5 , 20 , 5), vec3(-10 , 0 , 0), vec3( 0 , 0 , -10), empty_material));
-
-    //file import
-    //world.addFromFile("models/chest.obj" , 0.1 , {0 , 0 , 0} , {0 , -45 , 0});
-    //world.addFromFile("models/bow.fbx" , 0.1 , {9 , 0 , 0} , {0 , 0 , 0});
-
-    cam.bh = holePTR.get();
-
     try {
         std::string selected_device;
         const auto render_start = std::chrono::steady_clock::now();
@@ -292,118 +335,3 @@ extern "C" int BACKEND_ENTRYPOINT(
 
     return EXIT_SUCCESS;
 }
-
-/*/
-
-    //CODE FOR CORNELL BOX SCENE
-
-    hittable_list world;
-
-    auto red   = make_shared<lambertian>(color(.65, .05, .05));
-    auto white = make_shared<lambertian>(color(.73, .73, .73));
-    auto green = make_shared<lambertian>(color(.12, .45, .15));
-    auto light = make_shared<diffuse_light>(color(15, 15, 15));
-
-    // Cornell box sides
-    world.add(make_shared<quad>(point3(555,0,0), vec3(0,0,555), vec3(0,555,0), green));
-    world.add(make_shared<quad>(point3(0,0,555), vec3(0,0,-555), vec3(0,555,0), red));
-    world.add(make_shared<quad>(point3(0,555,0), vec3(555,0,0), vec3(0,0,555), white));
-    world.add(make_shared<quad>(point3(0,0,555), vec3(555,0,0), vec3(0,0,-555), white));
-    world.add(make_shared<quad>(point3(555,0,555), vec3(-555,0,0), vec3(0,555,0), white));
-
-    // Light
-    world.add(make_shared<quad>(point3(213,554,227), vec3(130,0,0), vec3(0,0,105), light));
-
-    // Box 1
-    shared_ptr<material> aluminum = make_shared<metal>(color(0.8, 0.85, 0.88), 0.0);
-    shared_ptr<hittable> box1 = box(point3(0,0,0), point3(165,330,165), aluminum);
-    box1 = make_shared<rotate_y>(box1, 15);
-    box1 = make_shared<translate>(box1, vec3(265,0,295));
-    world.add(box1);
-
-    // Glass Sphere
-    auto glass = make_shared<dielectric>(1.5);
-    world.add(make_shared<sphere>(point3(190,90,190), 90, glass));
-
-    // Light Sources
-    auto empty_material = shared_ptr<material>();
-    hittable_list lights;
-    lights.add(
-        make_shared<quad>(point3(343,554,332), vec3(-130,0,0), vec3(0,0,-105), empty_material));
-    lights.add(make_shared<sphere>(point3(190, 90, 190), 90, empty_material));
-
-    camera cam;
-
-    cam.aspect_ratio      = 1.0;
-    cam.image_width       = 600;
-    cam.samples_per_pixel = 1000;
-    cam.max_depth         = 50;
-    cam.background        = color(0,0,0);
-
-    cam.vfov     = 40;
-    cam.lookfrom = point3(278, 278, -800);
-    cam.lookat   = point3(278, 278, 0);
-    cam.vup      = vec3(0, 1, 0);
-
-    cam.defocus_angle = 0;
-
-
-
-    // CODE FOR GEODESIC SCENE
-    hittable_list world;
-    camera cam;
-
-    cam.aspect_ratio      = 1.0;
-    cam.image_width       = 4000;
-    cam.samples_per_pixel = 50;
-    cam.max_depth         = 50;
-    cam.background        = color(1,1,1);
-
-    cam.vfov     = 40;
-    cam.lookfrom = point3(5 , 15 , -60);
-    cam.lookat   = point3(0 , 5 , 0);
-    cam.vup      = vec3(0, 1, 0);
-
-    
-    cam.defocus_angle = 0;
-
-    cam.gr_mode = true;
-
-    cam.numThreads = 16;
-
-    try {
-        parse_camera_options(argc, argv, cam);
-    } catch (const std::exception& error) {
-        std::cerr << "Argument error: " << error.what() << "\n";
-        print_usage(argv[0]);
-        return EXIT_FAILURE;
-    }
-
-    
-    //materials and textures
-    auto red   = make_shared<lambertian>(color(.65, .05, .05));
-    auto check = make_shared<checker_texture>(100, color(1,0,0), color(0,0,1));
-    auto light = make_shared<diffuse_light>(color(15, 15, 15));
-    auto empty_material = shared_ptr<material>();
-
-    //world ground
-    world.add(make_shared<sphere>(point3(0,-1000,0), 1000, make_shared<lambertian>(check)));
-
-    // black hole
-    auto holePTR = make_shared<black_hole>(point3(0,5,0), 0.5 , 0.5);
-    if (!cam.gr_mode) {
-        world.add(holePTR); // only include BH as a hittable if not bending
-    }
-
-    //light sources
-    world.add(make_shared<quad>(point3(-5 , 20 , -5) , vec3(10 , 0 , 0) , vec3(0 , 0 , 10) , light));
-
-    hittable_list lights;
-    lights.add(make_shared<quad>(point3(5 , 20 , 5), vec3(-10 , 0 , 0), vec3( 0 , 0 , -10), empty_material));
-
-    //file import
-    //world.addFromFile("models/chest.obj" , 0.1 , {0 , 0 , 0} , {0 , -45 , 0});
-    //world.addFromFile("models/bow.fbx" , 0.1 , {9 , 0 , 0} , {0 , 0 , 0});
-
-    cam.bh = holePTR.get();
-*/

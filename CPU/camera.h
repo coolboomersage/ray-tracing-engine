@@ -302,7 +302,9 @@ class camera {
 
     vec3 sample_square() const {
         // Returns the vector to a random point in the [-.5,-.5]-[+.5,+.5] unit square.
-        return vec3(random_double() - 0.5, random_double() - 0.5, 0);
+        const double x = random_double() - 0.5;
+        const double y = random_double() - 0.5;
+        return vec3(x, y, 0);
     }
 
     color sample_background_dir(const vec3& d) const {

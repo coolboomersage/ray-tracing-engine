@@ -45,6 +45,15 @@ double gpu_perlin_turbulence(uint gradient_offset, uint permutation_offset,
     return abs(result);
 }
 
+double gpu_checker_cell(double scaled_coordinate) {
+    double nearest_integer = round(scaled_coordinate);
+    double tolerance = 32.0 * 2.2204460492503131e-16 *
+                       max(1.0, abs(scaled_coordinate));
+    if (abs(scaled_coordinate - nearest_integer) <= tolerance)
+        scaled_coordinate = nearest_integer;
+    return floor(scaled_coordinate);
+}
+
 dvec3 gpu_texture_value(uint texture_index, dvec2 uv, dvec3 point) {
     for (uint step = 0u; step < textures.length(); ++step) {
         if (texture_index >= textures.length())
@@ -54,7 +63,10 @@ dvec3 gpu_texture_value(uint texture_index, dvec2 uv, dvec3 point) {
         if (type == GPU_TEXTURE_SOLID)
             return texture.color0.xyz;
         if (type == GPU_TEXTURE_CHECKER) {
-            dvec3 cell = floor(texture.parameters.x * point);
+            dvec3 cell = dvec3(
+                gpu_checker_cell(texture.parameters.x * point.x),
+                gpu_checker_cell(texture.parameters.x * point.y),
+                gpu_checker_cell(texture.parameters.x * point.z));
             double parity = mod(cell.x + cell.y + cell.z, 2.0);
             texture_index = parity == 0.0
                           ? texture.metadata[1] : texture.metadata[2];

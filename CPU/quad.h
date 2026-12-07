@@ -84,7 +84,9 @@ class quad : public hittable {
     }
 
     vec3 random(const point3& origin) const override {
-        auto p = Q + (random_double() * u) + (random_double() * v);
+        const double u_sample = random_double();
+        const double v_sample = random_double();
+        auto p = Q + (u_sample * u) + (v_sample * v);
         return p - origin;
     }
 

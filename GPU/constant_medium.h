@@ -6,18 +6,22 @@
 #include "texture.h"
 
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 
 class constant_medium : public hittable {
   public:
-    constant_medium(shared_ptr<hittable> boundary, double density, shared_ptr<texture> tex)
+    // Use distinct stream IDs for media that may be intersected by the same ray.
+    constant_medium(shared_ptr<hittable> boundary, double density,
+                    shared_ptr<texture> tex, std::uint32_t rng_stream_id = 0u)
       : boundary(checked_boundary(boundary)), neg_inv_density(checked_neg_inv_density(density)),
-        phase_function(make_shared<isotropic>(tex))
+        phase_function(make_shared<isotropic>(tex)), rng_stream_id(rng_stream_id)
     {}
 
-    constant_medium(shared_ptr<hittable> boundary, double density, const color& albedo)
+    constant_medium(shared_ptr<hittable> boundary, double density, const color& albedo,
+                    std::uint32_t rng_stream_id = 0u)
       : boundary(checked_boundary(boundary)), neg_inv_density(checked_neg_inv_density(density)),
-        phase_function(make_shared<isotropic>(albedo))
+        phase_function(make_shared<isotropic>(albedo)), rng_stream_id(rng_stream_id)
     {}
 
     bool hit(const ray& r, interval ray_t, hit_record& rec) const override {
@@ -40,7 +44,8 @@ class constant_medium : public hittable {
 
         auto ray_length = r.direction().length();
         auto distance_inside_boundary = (rec2.t - rec1.t) * ray_length;
-        auto hit_distance = neg_inv_density * std::log(random_double());
+        auto hit_distance = neg_inv_density * std::log(
+            random_double_for_stream(thread_random_state(), rng_stream_id));
 
         if (hit_distance > distance_inside_boundary)
             return false;
@@ -60,6 +65,7 @@ class constant_medium : public hittable {
     const shared_ptr<hittable>& boundary_ptr() const { return boundary; }
     double neg_inv_density_value() const { return neg_inv_density; }
     const shared_ptr<material>& phase_function_ptr() const { return phase_function; }
+    std::uint32_t rng_stream_id_value() const { return rng_stream_id; }
 
   private:
     static shared_ptr<hittable> checked_boundary(shared_ptr<hittable> value) {
@@ -77,6 +83,7 @@ class constant_medium : public hittable {
     shared_ptr<hittable> boundary;
     double neg_inv_density;
     shared_ptr<material> phase_function;
+    std::uint32_t rng_stream_id;
 };
 
 #endif

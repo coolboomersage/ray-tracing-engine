@@ -115,7 +115,8 @@ bool gpu_hit_constant_medium(GpuPrimitive medium, GpuRay ray,
     if (ray_length <= 0.0)
         return false;
     double distance_inside = (exit_t - entry_t) * ray_length;
-    double hit_distance = medium.bounds_min.w * gpu_log(gpu_random_double(rng));
+    double hit_distance = medium.bounds_min.w * gpu_log(
+        gpu_random_double_for_stream(rng, medium.metadata[5]));
     if (hit_distance > distance_inside)
         return false;
 
@@ -378,7 +379,9 @@ dvec3 gpu_random_to_sphere(GpuPrimitive sphere, dvec3 origin, inout GpuRngState 
 
 dvec2 gpu_random_in_unit_disk(inout GpuRngState rng) {
     for (;;) {
-        dvec2 point = dvec2(gpu_random_double(rng), gpu_random_double(rng)) * 2.0 - 1.0;
+        double x = gpu_random_double(rng);
+        double y = gpu_random_double(rng);
+        dvec2 point = dvec2(x, y) * 2.0 - 1.0;
         if (dot(point, point) < 1.0)
             return point;
     }

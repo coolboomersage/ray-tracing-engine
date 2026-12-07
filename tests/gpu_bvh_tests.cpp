@@ -171,6 +171,45 @@ namespace {
         CHECK(cpu_hit_count > sample_count * 3 / 4);
         CHECK(cpu_hit_count == gpu_hit_count);
     }
+
+    void test_gpu_multiple_media_match_cpu_hits_with_reordered_bvh() {
+        const std::uint64_t seed = 0x6a09e667f3bcc909ull;
+        seed_random(seed);
+
+        hittable_list world;
+        hittable_list lights;
+        auto boundary_material = make_shared<dielectric>(1.5);
+        auto filler_material = make_shared<lambertian>(color(0.3, 0.4, 0.5));
+        auto positive_boundary = make_shared<sphere>(
+            point3(1, 0, 0), 1.5, boundary_material);
+        auto negative_boundary = make_shared<sphere>(
+            point3(-1, 0, 0), 1.5, boundary_material);
+        world.add(make_shared<constant_medium>(
+            positive_boundary, 1.0, color(0.7, 0.8, 0.9), 10u));
+        world.add(make_shared<constant_medium>(
+            negative_boundary, 1.0, color(0.8, 0.7, 0.6), 20u));
+        for (double x : {-100.0, -90.0, 90.0, 100.0})
+            world.add(make_shared<sphere>(
+                point3(x, 0, 0), 0.5, filler_material));
+
+        const std::size_t sample_count = 128;
+        const ray test_ray(point3(-5, 0, 0), vec3(1, 0, 0));
+        const std::vector<ray> rays(sample_count, test_ray);
+        const std::vector<gpu_scene_hit_result> gpu_hits =
+            trace_gpu_scene_hits(world, lights, rays);
+        CHECK(gpu_hits.size() == sample_count);
+
+        for (std::size_t index = 0; index < sample_count; ++index) {
+            seed_random_for_sample(static_cast<std::uint32_t>(index), 0u, 0u);
+            hit_record cpu_hit;
+            const bool expected = world.hit(
+                rays[index], interval(0.001, infinity), cpu_hit);
+            const gpu_scene_hit_result& actual = gpu_hits[index];
+            CHECK(actual.hit == expected);
+            if (expected)
+                CHECK(close(actual.t, cpu_hit.t));
+        }
+    }
 }
 
 int main() {
@@ -178,5 +217,6 @@ int main() {
     test_gpu_primitive_hits_match_cpu();
     test_gpu_mixture_pdf_matches_cpu();
     test_gpu_constant_medium_matches_cpu_hits();
+    test_gpu_multiple_media_match_cpu_hits_with_reordered_bvh();
     return 0;
 }

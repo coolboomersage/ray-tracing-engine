@@ -137,6 +137,12 @@ double gpu_random_double(inout GpuRngState rng) {
     return double(value) * (1.0 / 4294967296.0);
 }
 
+double gpu_random_double_for_stream(GpuRngState rng, uint stream_id) {
+    uint stream_counter = rng.counter + stream_id * 0x9e3779b9u;
+    uint value = gpu_pcg_hash(rng.key ^ gpu_pcg_hash(stream_counter));
+    return double(value) * (1.0 / 4294967296.0);
+}
+
 double gpu_log(double value) {
     if (value <= 0.0)
         return -1e300;
@@ -254,8 +260,10 @@ double gpu_cos(double angle) {
 
 dvec3 gpu_random_in_unit_sphere(inout GpuRngState rng) {
     for (;;) {
-        dvec3 point = dvec3(gpu_random_double(rng), gpu_random_double(rng),
-                            gpu_random_double(rng)) * 2.0 - 1.0;
+        double x = gpu_random_double(rng);
+        double y = gpu_random_double(rng);
+        double z = gpu_random_double(rng);
+        dvec3 point = dvec3(x, y, z) * 2.0 - 1.0;
         if (dot(point, point) < 1.0)
             return point;
     }

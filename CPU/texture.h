@@ -5,6 +5,10 @@
 #include "color.h"
 #include "rtw_stb_image.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 class texture {
   public:
     virtual ~texture() = default;
@@ -35,9 +39,9 @@ class checker_texture : public texture {
       : checker_texture(scale, make_shared<solid_color>(c1), make_shared<solid_color>(c2)) {}
 
     color value(double u, double v, const point3& p) const override {
-        auto xInteger = int(std::floor(inv_scale * p.x()));
-        auto yInteger = int(std::floor(inv_scale * p.y()));
-        auto zInteger = int(std::floor(inv_scale * p.z()));
+        auto xInteger = checker_cell(p.x());
+        auto yInteger = checker_cell(p.y());
+        auto zInteger = checker_cell(p.z());
 
         bool isEven = (xInteger + yInteger + zInteger) % 2 == 0;
 
@@ -45,6 +49,16 @@ class checker_texture : public texture {
     }
 
   private:
+    int checker_cell(double coordinate) const {
+        double scaled_coordinate = inv_scale * coordinate;
+        const double nearest_integer = std::round(scaled_coordinate);
+        const double tolerance = 32.0 * std::numeric_limits<double>::epsilon() *
+                                 std::max(1.0, std::abs(scaled_coordinate));
+        if (std::abs(scaled_coordinate - nearest_integer) <= tolerance)
+            scaled_coordinate = nearest_integer;
+        return static_cast<int>(std::floor(scaled_coordinate));
+    }
+
     double inv_scale;
     shared_ptr<texture> even;
     shared_ptr<texture> odd;

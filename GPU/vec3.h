@@ -57,11 +57,17 @@ struct alignas(32) vec3 {
     }
 
     static vec3 random() {
-        return vec3(random_double(), random_double(), random_double());
+        const double x = random_double();
+        const double y = random_double();
+        const double z = random_double();
+        return vec3(x, y, z);
     }
 
     static vec3 random(double min, double max) {
-        return vec3(random_double(min,max), random_double(min,max), random_double(min,max));
+        const double x = random_double(min, max);
+        const double y = random_double(min, max);
+        const double z = random_double(min, max);
+        return vec3(x, y, z);
     }
 };
 
@@ -122,7 +128,9 @@ inline vec3 unit_vector(const vec3& v) {
 
 inline vec3 random_in_unit_disk() {
     while (true) {
-        auto p = vec3(random_double(-1,1), random_double(-1,1), 0);
+        const double x = random_double(-1, 1);
+        const double y = random_double(-1, 1);
+        auto p = vec3(x, y, 0);
         if (p.length_squared() < 1)
             return p;
     }

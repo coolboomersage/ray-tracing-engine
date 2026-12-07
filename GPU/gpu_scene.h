@@ -232,6 +232,11 @@ class gpu_scene_builder {
             append_object(*rotated->object_ptr(), composed, are_lights);
             return;
         }
+        if (const auto* list = dynamic_cast<const hittable_list*>(&object)) {
+            for (const auto& child : list->objects)
+                append_object(*child, xf, are_lights);
+            return;
+        }
 
         gpu_primitive record{};
         std::shared_ptr<material> object_material;
@@ -250,6 +255,7 @@ class gpu_scene_builder {
                 scene.medium_boundary_primitives, boundary_records.size(),
                 "constant-medium boundary");
             record.metadata[4] = static_cast<std::uint32_t>(boundary_records.size());
+            record.metadata[5] = medium->rng_stream_id_value();
             set_bounds(record, transformed_bounds(medium->bounding_box(), xf));
             record.bounds_min.w = medium->neg_inv_density_value();
             scene.medium_boundary_primitives.insert(
@@ -261,6 +267,10 @@ class gpu_scene_builder {
         }
 
         record.metadata[1] = material_index(object_material);
+        if (scene.primitives.size() >=
+            std::numeric_limits<std::uint32_t>::max()) {
+            throw std::runtime_error("GPU scene contains too many primitives");
+        }
         const auto index = static_cast<std::uint32_t>(scene.primitives.size());
         record.metadata[2] = index;
         scene.primitives.push_back(record);

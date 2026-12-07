@@ -53,15 +53,34 @@ set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 add_subdirectory(external/opencv-5.0.0 external/opencv-build EXCLUDE_FROM_ALL)
 add_subdirectory(external/assimp-6.0.5 external/assimp-build EXCLUDE_FROM_ALL)
 
+file(GLOB RAY_TRACING_SCENE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/scenes/*.cpp"
+)
+# Compile scene files into one backend translation unit to avoid duplicate header definitions.
+set(RAY_TRACING_SCENE_INCLUDES "")
+foreach(scene_source IN LISTS RAY_TRACING_SCENE_SOURCES)
+    file(TO_CMAKE_PATH "${scene_source}" scene_include_path)
+    string(APPEND RAY_TRACING_SCENE_INCLUDES
+        "#include \"${scene_include_path}\"\n"
+    )
+endforeach()
+file(WRITE "${CMAKE_BINARY_DIR}/generated_scene_sources.h"
+    "${RAY_TRACING_SCENE_INCLUDES}"
+)
+
 # Keep the backend implementations in separate DLLs to isolate their duplicate header symbols.
-add_library(cpu_backend SHARED backend.cpp)
-target_compile_definitions(cpu_backend PRIVATE BACKEND_ENTRYPOINT=run_cpu)
+add_library(cpu_backend SHARED backend.cpp scene_registry.cpp)
+target_compile_definitions(cpu_backend PRIVATE
+    BACKEND_ENTRYPOINT=run_cpu
+    RAY_TRACING_SCENE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/scenes"
+)
 set_target_properties(cpu_backend PROPERTIES
     PREFIX ""
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 target_include_directories(cpu_backend PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/CPU
     ${CMAKE_CURRENT_SOURCE_DIR}/external/assimp-6.0.5/contrib/stb
     ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/include
@@ -121,14 +140,24 @@ if(BUILD_VULKAN_GPU)
     add_custom_target(gpu_shaders ALL DEPENDS
         ${GPU_RNG_SMOKE_SPV} ${GPU_SCENE_SMOKE_SPV} ${GPU_RENDER_SPV})
 
-    add_library(gpu_backend SHARED backend.cpp GPU/vulkan_renderer.cpp GPU/stb_image.cpp)
-    target_compile_definitions(gpu_backend PRIVATE BACKEND_ENTRYPOINT=run_gpu BACKEND_GPU=1)
+    add_library(gpu_backend SHARED
+        backend.cpp
+        scene_registry.cpp
+        GPU/vulkan_renderer.cpp
+        GPU/stb_image.cpp
+    )
+    target_compile_definitions(gpu_backend PRIVATE
+        BACKEND_ENTRYPOINT=run_gpu
+        BACKEND_GPU=1
+        RAY_TRACING_SCENE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/scenes"
+    )
     set_target_properties(gpu_backend PROPERTIES
         PREFIX ""
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
     )
     target_include_directories(gpu_backend PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/GPU
         ${CMAKE_CURRENT_SOURCE_DIR}/external/assimp-6.0.5/contrib/stb
         ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/include
@@ -174,6 +203,16 @@ if(BUILD_VULKAN_GPU)
         add_test(NAME gpu_render_smoke COMMAND gpu_render_smoke)
 
         add_executable(render_parity_tests tests/render_parity_tests.cpp)
+        target_include_directories(render_parity_tests PRIVATE
+            ${CMAKE_BINARY_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/modules/core/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/modules/imgcodecs/include
+        )
+        target_link_libraries(render_parity_tests PRIVATE
+            opencv_core
+            opencv_imgcodecs
+        )
         add_test(NAME cpu_gpu_render_parity
             COMMAND render_parity_tests $<TARGET_FILE:ray_tracing_engine>)
     endif()
@@ -255,6 +294,16 @@ if(BUILD_TESTING)
 endif()
 
 add_executable(ray_tracing_engine main.cpp)
+target_include_directories(ray_tracing_engine PRIVATE
+    ${CMAKE_BINARY_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/modules/core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/modules/imgcodecs/include
+)
+target_link_libraries(ray_tracing_engine PRIVATE
+    opencv_core
+    opencv_imgcodecs
+)
 if(BUILD_VULKAN_GPU)
     target_compile_definitions(ray_tracing_engine PRIVATE RAY_TRACING_GPU_AVAILABLE=1)
 else()
