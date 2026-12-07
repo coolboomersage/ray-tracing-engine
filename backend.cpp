@@ -33,8 +33,103 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
+#include <windows.h>
 
 namespace {
+    std::filesystem::path executable_path() {
+        constexpr std::size_t maximum_path_length = 32768;
+        std::vector<wchar_t> buffer(MAX_PATH);
+
+        for (;;) {
+            const DWORD path_length = GetModuleFileNameW(
+                nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+            if (path_length == 0) {
+                throw std::runtime_error(
+                    "Failed to locate the executable for scene discovery");
+            }
+            if (path_length < buffer.size()) {
+                return std::filesystem::path(
+                    std::wstring(buffer.data(), path_length));
+            }
+            if (buffer.size() >= maximum_path_length) {
+                throw std::runtime_error(
+                    "Executable path exceeds the supported scene discovery limit");
+            }
+
+            buffer.resize(buffer.size() > maximum_path_length / 2
+                ? maximum_path_length : buffer.size() * 2);
+        }
+    }
+
+    std::filesystem::path find_scene_directory() {
+        const std::filesystem::path executable_directory =
+            executable_path().parent_path();
+        const std::filesystem::path direct_candidate =
+            executable_directory / "scenes";
+        std::error_code direct_error;
+        const std::filesystem::file_status direct_status =
+            std::filesystem::symlink_status(direct_candidate, direct_error);
+        if (!direct_error && std::filesystem::is_directory(direct_status))
+            return direct_candidate;
+        if (direct_error &&
+            direct_error != std::errc::no_such_file_or_directory) {
+            throw std::filesystem::filesystem_error(
+                "Could not inspect the executable-relative scenes directory",
+                direct_candidate, direct_error);
+        }
+
+        const auto options =
+            std::filesystem::directory_options::skip_permission_denied;
+        for (const auto& entry :
+             std::filesystem::recursive_directory_iterator(
+                 executable_directory, options)) {
+            if (entry.path().filename() != "scenes")
+                continue;
+            const std::filesystem::file_status status =
+                entry.symlink_status();
+            if (std::filesystem::is_directory(status))
+                return entry.path();
+        }
+
+        throw std::runtime_error(
+            "Could not locate a scenes directory at or below executable directory '" +
+            executable_directory.string() + "'; specify one with --scene-folder");
+    }
+
+    std::string next_string(int& index, int argc, char** argv,
+                            const char* option);
+
+    std::filesystem::path selected_scene_directory(int argc, char** argv) {
+        std::filesystem::path selected_directory;
+        bool was_set = false;
+        for (int index = 1; index < argc; ++index) {
+            if (std::string(argv[index]) != "--scene-folder")
+                continue;
+            if (was_set) {
+                throw std::invalid_argument(
+                    "--scene-folder may only be specified once");
+            }
+
+            const std::string value =
+                next_string(index, argc, argv, "--scene-folder");
+            if (value.empty())
+                throw std::invalid_argument(
+                    "--scene-folder requires a directory path");
+            selected_directory = std::filesystem::path(value);
+            if (selected_directory.is_relative())
+                selected_directory =
+                    executable_path().parent_path() / selected_directory;
+            if (!std::filesystem::is_directory(selected_directory)) {
+                throw std::invalid_argument(
+                    "--scene-folder is not an existing directory: " +
+                    selected_directory.string());
+            }
+            was_set = true;
+        }
+        return was_set ? selected_directory : find_scene_directory();
+    }
+
     std::string available_scene_names() {
         std::string names;
         for (const scene_definition& scene : registered_scenes()) {
@@ -45,9 +140,11 @@ namespace {
         return names;
     }
 
-    const scene_definition& find_scene(const std::string& name) {
+    const scene_definition& find_scene(
+        const std::string& name,
+        const std::filesystem::path& directory) {
         const std::filesystem::path scene_path =
-            std::filesystem::path(RAY_TRACING_SCENE_DIRECTORY) / (name + ".cpp");
+            directory / (name + ".cpp");
         if (!std::filesystem::is_regular_file(scene_path)) {
             throw std::invalid_argument("scene file not found: " +
                                         scene_path.string());
@@ -111,6 +208,8 @@ namespace {
                   << "  --scene VALUE (default: " << default_scene_file_stem
                       << "; available: " << available_scene_names() << ")\n"
                       << "      Use ALL or a comma-separated list; spaces and underscores are interchangeable.\n"
+                      << "  --scene-folder PATH (relative paths resolve from the executable directory)\n"
+                      << "      Default search is limited to the executable directory and its descendants.\n"
                   << "  --aspect-ratio VALUE\n"
                   << "  --image-width VALUE (default: 64)\n"
                   << "  --samples-per-pixel VALUE (default: 4) (use a square number)\n"
@@ -199,6 +298,8 @@ namespace {
                 std::exit(EXIT_SUCCESS);
             } else if (option == "--scene") {
                 next_string(index, argc, argv, "--scene");
+            } else if (option == "--scene-folder") {
+                next_string(index, argc, argv, "--scene-folder");
             } else if (option == "--aspect-ratio") {
                 cam.aspect_ratio = next_double(index, argc, argv, "--aspect-ratio");
             } else if (option == "--image-width") {
@@ -292,7 +393,10 @@ extern "C" int BACKEND_ENTRYPOINT(
 
     try {
         const std::string scene_name = selected_scene_name(argc, argv);
-        const scene_definition& scene = find_scene(scene_name);
+        const std::filesystem::path scene_directory =
+            selected_scene_directory(argc, argv);
+        const scene_definition& scene =
+            find_scene(scene_name, scene_directory);
         scene.setup(cam, world, lights, black_hole_ptr);
         parse_camera_options(argc, argv, cam, render_seed, throttle_percent);
         if (scene.finalize)

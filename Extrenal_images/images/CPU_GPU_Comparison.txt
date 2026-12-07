@@ -1,0 +1,170 @@
+CPU/GPU comparison report
+
+Scene: black_hole_testing
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.512 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.202 s               2.54x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\black_hole_testing_gpu.png
+CPU output: images\black_hole_testing_cpu.png
+Correctness mask: images\Correctness Mask_black_hole_testing.png
+
+
+Scene: cornell_box
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.510 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.433 s               1.18x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\cornell_box_gpu.png
+CPU output: images\cornell_box_cpu.png
+Correctness mask: images\Correctness Mask_cornell_box.png
+
+
+Scene: primitive_disks
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.518 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.086 s               6.05x              92.902 dB
+Correctness (exact match): 99.99% (9999 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\primitive_disks_gpu.png
+CPU output: images\primitive_disks_cpu.png
+Correctness mask: images\Correctness Mask_primitive_disks.png
+
+
+Scene: primitive_mixed
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.517 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.208 s               2.48x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\primitive_mixed_gpu.png
+CPU output: images\primitive_mixed_cpu.png
+Correctness mask: images\Correctness Mask_primitive_mixed.png
+
+
+Scene: primitive_quads
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.509 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.218 s               2.33x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\primitive_quads_gpu.png
+CPU output: images\primitive_quads_cpu.png
+Correctness mask: images\Correctness Mask_primitive_quads.png
+
+
+Scene: primitive_spheres
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.516 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.256 s               2.02x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\primitive_spheres_gpu.png
+CPU output: images\primitive_spheres_cpu.png
+Correctness mask: images\Correctness Mask_primitive_spheres.png
+
+
+Scene: primitive_triangles
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.510 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.095 s               5.38x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\primitive_triangles_gpu.png
+CPU output: images\primitive_triangles_cpu.png
+Correctness mask: images\Correctness Mask_primitive_triangles.png
+
+
+Scene: scattering_dielectric
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.514 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.216 s               2.39x              92.902 dB
+Correctness (exact match): 99.99% (9999 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\scattering_dielectric_gpu.png
+CPU output: images\scattering_dielectric_cpu.png
+Correctness mask: images\Correctness Mask_scattering_dielectric.png
+
+
+Scene: scattering_diffuse
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.511 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.220 s               2.33x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\scattering_diffuse_gpu.png
+CPU output: images\scattering_diffuse_cpu.png
+Correctness mask: images\Correctness Mask_scattering_diffuse.png
+
+
+Scene: scattering_lighting
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.520 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.197 s               2.64x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\scattering_lighting_gpu.png
+CPU output: images\scattering_lighting_cpu.png
+Correctness mask: images\Correctness Mask_scattering_lighting.png
+
+
+Scene: scattering_medium
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          1.030 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      1.564 s               0.66x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\scattering_medium_gpu.png
+CPU output: images\scattering_medium_cpu.png
+Correctness mask: images\Correctness Mask_scattering_medium.png
+
+
+Scene: scattering_metal
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.515 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.275 s               1.88x                 inf dB
+Correctness (exact match): 100.00% (10000 / 10000 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (10000 / 10000 pixels)
+GPU output: images\scattering_metal_gpu.png
+CPU output: images\scattering_metal_cpu.png
+Correctness mask: images\Correctness Mask_scattering_metal.png
+
+
+Scene: template
+
+CPU/GPU comparison
+Backend           Device                                                    Render Time      Speedup vs CPU   PSNR vs CPU Ref.
+CPU (pthreads)    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel          0.516 s               1.0x                N/A
+GPU               NVIDIA GeForce RTX 3070                                      0.180 s               2.87x              90.384 dB
+Correctness (exact match): 99.98% (5599 / 5600 pixels)
+Correctness (within 10.00% per 8-bit RGB channel): 100.00% (5600 / 5600 pixels)
+GPU output: images\template_gpu.png
+CPU output: images\template_cpu.png
+Correctness mask: images\Correctness Mask_template.png
+

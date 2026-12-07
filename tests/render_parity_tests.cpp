@@ -31,6 +31,11 @@ namespace {
 
     int run_process(const std::filesystem::path& executable,
                     const std::vector<std::string>& arguments) {
+        std::vector<std::string> complete_arguments = {
+            "--scene-folder", RAY_TRACING_TEST_SCENE_DIRECTORY
+        };
+        complete_arguments.insert(complete_arguments.end(),
+                                  arguments.begin(), arguments.end());
 #ifdef _WIN32
         auto to_wide = [](const std::string& value) {
             const int length = MultiByteToWideChar(
@@ -68,7 +73,7 @@ namespace {
 
         const std::wstring executable_path = executable.wstring();
         std::wstring command_line = quote(executable_path);
-        for (const std::string& argument : arguments)
+        for (const std::string& argument : complete_arguments)
             command_line += L" " + quote(to_wide(argument));
         std::vector<wchar_t> mutable_command_line(
             command_line.begin(), command_line.end());
@@ -97,7 +102,7 @@ namespace {
         return static_cast<int>(exit_code);
 #else
         std::string command = "\"" + executable.string() + "\"";
-        for (const std::string& argument : arguments)
+        for (const std::string& argument : complete_arguments)
             command += " \"" + argument + "\"";
         return std::system(command.c_str());
 #endif

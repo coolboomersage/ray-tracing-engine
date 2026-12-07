@@ -72,7 +72,6 @@ file(WRITE "${CMAKE_BINARY_DIR}/generated_scene_sources.h"
 add_library(cpu_backend SHARED backend.cpp scene_registry.cpp)
 target_compile_definitions(cpu_backend PRIVATE
     BACKEND_ENTRYPOINT=run_cpu
-    RAY_TRACING_SCENE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/scenes"
 )
 set_target_properties(cpu_backend PROPERTIES
     PREFIX ""
@@ -149,7 +148,6 @@ if(BUILD_VULKAN_GPU)
     target_compile_definitions(gpu_backend PRIVATE
         BACKEND_ENTRYPOINT=run_gpu
         BACKEND_GPU=1
-        RAY_TRACING_SCENE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/scenes"
     )
     set_target_properties(gpu_backend PROPERTIES
         PREFIX ""
@@ -203,6 +201,9 @@ if(BUILD_VULKAN_GPU)
         add_test(NAME gpu_render_smoke COMMAND gpu_render_smoke)
 
         add_executable(render_parity_tests tests/render_parity_tests.cpp)
+        target_compile_definitions(render_parity_tests PRIVATE
+            RAY_TRACING_TEST_SCENE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/scenes"
+        )
         target_include_directories(render_parity_tests PRIVATE
             ${CMAKE_BINARY_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/external/opencv-5.0.0/include

@@ -53,6 +53,8 @@ namespace {
                   << default_scene_file_stem << ")\n"
                   << "      Use ALL or '*' to render every scene; '*' matches any characters.\n"
                   << "      Spaces and underscores are interchangeable.\n"
+                  << "  --scene-folder PATH (relative paths resolve from the executable directory)\n"
+                  << "      Default search is limited to the executable directory and its descendants.\n"
                   << "  --aspect-ratio VALUE\n"
                   << "  --image-width VALUE (default: 64)\n"
                   << "  --samples-per-pixel VALUE (default: 4)\n"
